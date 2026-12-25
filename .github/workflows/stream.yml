@@ -14,6 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install ffmpeg
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -1
+
       - name: Download source video from Douyin
         run: |
           set -euo pipefail
@@ -32,12 +41,17 @@ jobs:
           done
           if [ "$ok" != "1" ]; then echo "::error::source download failed"; exit 1; fi
           ls -lh source.mp4
-          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height -of default=nw=1 source.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height -of default=nw=1 source.mp4 || true
 
       - name: Remux for progressive streaming
         run: |
           set -euo pipefail
-          ffmpeg -y -i source.mp4 -c copy -movflags +faststart stream.mp4
+          if ffmpeg -y -i source.mp4 -c copy -movflags +faststart stream.mp4; then
+            echo "remux ok"
+          else
+            echo "remux failed, fall back to original file"
+            cp source.mp4 stream.mp4
+          fi
           ls -lh stream.mp4
 
       - name: Publish release asset
