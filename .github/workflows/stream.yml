@@ -1,0 +1,72 @@
+name: Douyin Stream
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download source video from Douyin
+        run: |
+          set -euo pipefail
+          VIDEO_ID="v2800fgi0000dcn7govog65thce5g1m0"
+          UA1="Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
+          UA2="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+          ok=0
+          for ua in "$UA1" "$UA2"; do
+            for ratio in 1080p 720p; do
+              url="https://aweme.snssdk.com/aweme/v1/play/?video_id=${VIDEO_ID}&ratio=${ratio}&line=0"
+              if curl -fL --retry 2 --max-time 300 -A "$ua" -H "Referer: https://www.iesdouyin.com/" "$url" -o source.mp4; then
+                if file source.mp4 | grep -qi "ISO Media"; then ok=1; break 2; fi
+              fi
+              echo "attempt failed: ratio=$ratio"
+            done
+          done
+          if [ "$ok" != "1" ]; then echo "::error::source download failed"; exit 1; fi
+          ls -lh source.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height -of default=nw=1 source.mp4
+
+      - name: Remux for progressive streaming
+        run: |
+          set -euo pipefail
+          ffmpeg -y -i source.mp4 -c copy -movflags +faststart stream.mp4
+          ls -lh stream.mp4
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete stream --yes --cleanup-tag || true
+          gh release create stream stream.mp4 \
+            --title "Merry Christmas Mr. Lawrence" \
+            --notes "抖音源视频经 GitHub Actions 转封装（faststart）后发布，支持 HTTP Range 边下边播与拖动进度。"
+
+      - name: Build player page
+        run: |
+          set -euo pipefail
+          STREAM_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/stream/stream.mp4"
+          mkdir -p _site
+          sed "s|{{STREAM_URL}}|${STREAM_URL}|g" index.html > _site/index.html
+
+      - name: Publish player page to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ github.token }}
+          publish_dir: ./_site
+          publish_branch: gh-pages
+
+      - name: Try enabling GitHub Pages
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages" -f 'source[branch]=gh-pages' -f 'source[path]=/' || echo "pages not enabled automatically; enable it in repo settings if needed"
